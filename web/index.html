@@ -28,7 +28,7 @@
   <section id="view-speak" class="view" hidden>
     <h1>What should I say?</h1>
     <div class="composer">
-      <textarea id="text" aria-label="Text to speak" spellcheck="true"
+      <textarea id="text" aria-label="Text to speak" spellcheck="false" writingsuggestions="false"
         placeholder="Type or paste your text here. It can be as long as you like."></textarea>
       <div class="bar">
         <div class="switch" id="engines" role="radiogroup" aria-label="Model"></div>
@@ -65,7 +65,7 @@
       <input type="file" id="file" accept=".wav,.mp3,audio/wav,audio/mpeg" hidden>
       <div class="row">
         <label class="field"><span>Name for this voice</span>
-          <input type="text" id="voice-name" maxlength="60" autocomplete="off" placeholder="For example: Grandad"></label>
+          <input spellcheck="false" writingsuggestions="false" type="text" id="voice-name" maxlength="60" autocomplete="off" placeholder="For example: Grandad"></label>
         <button type="button" class="main" id="save-voice">Save voice</button>
       </div>
       <div id="clone-result" aria-live="polite"></div>
@@ -88,7 +88,7 @@
 <dialog id="dialog"><form method="dialog" id="dialog-form">
   <h2 id="dialog-title"></h2>
   <p id="dialog-text"></p>
-  <input type="text" id="dialog-input" maxlength="120" autocomplete="off" aria-label="New name" hidden>
+  <input spellcheck="false" writingsuggestions="false" type="text" id="dialog-input" maxlength="120" autocomplete="off" aria-label="New name" hidden>
   <div class="buttons"><button type="button" class="quiet" id="dialog-no">Cancel</button>
     <button type="submit" class="main" id="dialog-yes"></button></div>
 </form></dialog>
