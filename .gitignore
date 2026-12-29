@@ -1,0 +1,14 @@
+# personal paths, data and environment stay on this computer
+settings.json
+.venv/
+/data/
+/models/
+/voices/
+/outputs/
+*.log
+__pycache__/
+# never commit models or sound files
+*.safetensors
+*.pt
+*.wav
+*.mp3

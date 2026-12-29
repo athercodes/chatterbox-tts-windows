@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="{{theme}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="token" content="{{token}}">
+<title>{{title}}</title>
+<link rel="icon" href="/web/icon.png">
+<link rel="stylesheet" href="/web/style.css">
+</head>
+<body>
+<aside class="sidebar">
+  <div class="brand"><img src="/web/icon.png" alt="" width="26" height="26"><span>My Voice App</span></div>
+  <nav>
+    <button type="button" class="nav" id="nav-speak">Speak</button>
+    <button type="button" class="nav" id="nav-clone">Clone a voice</button>
+  </nav>
+  <div class="side-title">History</div>
+  <div class="history" id="history"></div>
+  <div class="theme" role="group" aria-label="Colours">
+    <button type="button" data-theme-choice="light">Light</button>
+    <button type="button" data-theme-choice="dark">Dark</button>
+    <button type="button" data-theme-choice="auto">Auto</button>
+  </div>
+</aside>
+
+<main>
+  <section id="view-speak" class="view" hidden>
+    <h1>What should I say?</h1>
+    <div class="composer">
+      <textarea id="text" aria-label="Text to speak" spellcheck="true"
+        placeholder="Type or paste your text here. It can be as long as you like."></textarea>
+      <div class="bar">
+        <div class="switch" id="engines" role="radiogroup" aria-label="Model"></div>
+        <label class="picker"><span>Voice</span><select id="voice"></select></label>
+        <button type="button" class="quiet" id="preview-voice">Listen</button>
+        <span class="grow"></span>
+        <button type="button" class="main" id="generate">Generate</button>
+      </div>
+    </div>
+    <p class="line" id="estimate" aria-live="polite"></p>
+    <div id="warnings"></div>
+    <div id="current"></div>
+    <div id="tags"></div>
+    <div class="panel" id="dials-panel">
+      <div class="panel-head"><h2>Settings</h2><button type="button" class="quiet" id="reset">Reset to normal</button></div>
+      <div id="dials"></div>
+    </div>
+    <div class="panel" id="reading" hidden>
+      <div class="panel-head"><h2>How it will be read</h2></div>
+      <p class="hint" id="reading-hint"></p>
+      <ol id="sentences"></ol>
+    </div>
+  </section>
+
+  <section id="view-clone" class="view" hidden>
+    <h1>Clone a voice</h1>
+    <p class="notice"><strong>Only clone a voice you have permission to use.</strong>
+      That means your own voice, or someone who has said yes.</p>
+    <div class="panel">
+      <div class="drop" id="drop" tabindex="0" role="button" aria-label="Choose a sound file">
+        <strong id="drop-title">Drag a recording here, or click to choose one</strong>
+        <span>WAV or MP3. 10 to 15 seconds is best, and it must be longer than 5 seconds.</span>
+      </div>
+      <input type="file" id="file" accept=".wav,.mp3,audio/wav,audio/mpeg" hidden>
+      <div class="row">
+        <label class="field"><span>Name for this voice</span>
+          <input type="text" id="voice-name" maxlength="60" autocomplete="off" placeholder="For example: Grandad"></label>
+        <button type="button" class="main" id="save-voice">Save voice</button>
+      </div>
+      <div id="clone-result" aria-live="polite"></div>
+      <details><summary>Tips for a good recording</summary>
+        <ul>
+          <li>One person talking, with no music, echo or background noise.</li>
+          <li>Put the best speech first. The opening seconds matter most.</li>
+          <li>Speak the way you want the result to sound.</li>
+        </ul></details>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><h2>Your voices</h2></div>
+      <div id="voices"></div>
+    </div>
+  </section>
+
+  <section id="view-item" class="view" hidden></section>
+</main>
+
+<dialog id="dialog"><form method="dialog" id="dialog-form">
+  <h2 id="dialog-title"></h2>
+  <p id="dialog-text"></p>
+  <input type="text" id="dialog-input" maxlength="120" autocomplete="off" aria-label="New name" hidden>
+  <div class="buttons"><button type="button" class="quiet" id="dialog-no">Cancel</button>
+    <button type="submit" class="main" id="dialog-yes"></button></div>
+</form></dialog>
+<div id="toast" role="status" hidden></div>
+<div id="gone" hidden><div><h2>The app has stopped</h2>
+  <p>Close this window and open My Voice App again from your desktop. Finished sentences are safe.</p></div></div>
+<script src="/web/app.js"></script>
+</body>
+</html>

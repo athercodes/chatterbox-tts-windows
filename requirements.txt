@@ -1,0 +1,8 @@
+chatterbox-tts==0.1.7
+fastapi>=0.115
+uvicorn>=0.30
+python-multipart>=0.0.18
+soundfile>=0.12
+pillow>=10
+# Chatterbox's watermarking library still needs pkg_resources, which newer setuptools no longer includes.
+setuptools<81

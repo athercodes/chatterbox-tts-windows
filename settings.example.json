@@ -1,0 +1,9 @@
+{
+  "voices_folder": "voices",
+  "results_folder": "outputs",
+  "data_folder": "data",
+  "engines": [
+    {"connector": "voiceapp.engines.chatterbox_turbo:Turbo", "folder": "models/turbo"},
+    {"connector": "voiceapp.engines.chatterbox_original:Original", "folder": "models/original"}
+  ]
+}
