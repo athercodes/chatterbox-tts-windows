@@ -7,7 +7,7 @@ it. It runs on an ordinary CPU, and after setup nothing you type or record leave
 
 ![Drawing the intonation of a sentence on a graph in My Voice App, a Chatterbox TTS app for Windows](docs/shape.png)
 
-**Listen:** [plain](https://github.com/athercodes/chatterbox-tts-windows/releases/download/v2.0.0/spoken.mp3) · [the same sentence after drawing on the graph](SAMPLES/shaped.mp3) ·
+**Listen:** [plain](https://github.com/athercodes/chatterbox-tts-windows/releases/download/v2.0.0/spoken.mp3) · [the same sentence after drawing on the graph](https://github.com/athercodes/chatterbox-tts-windows/releases/download/v2.0.0/shaped.mp3) ·
 [acted out from a recording](https://github.com/athercodes/chatterbox-tts-windows/releases/download/v2.0.0/acted.mp3)
 
 ## What it does
