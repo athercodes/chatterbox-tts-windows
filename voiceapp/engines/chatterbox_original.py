@@ -17,6 +17,7 @@ class Original(Chatterbox):
     needed_files = ["ve.safetensors", "t3_cfg.safetensors", "s3gen.safetensors",
                     "tokenizer.json", "conds.pt"]
     seconds_per_letter = 0.83
+    best_likeness = True    # 0.955 against 0.91 for Turbo, comparison of January 2027
     load_seconds = 75
 
     def _model_class(self):

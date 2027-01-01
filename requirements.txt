@@ -4,5 +4,7 @@ uvicorn>=0.30
 python-multipart>=0.0.18
 soundfile>=0.12
 pillow>=10
+# writes down your words in Act it out, offline
+faster-whisper>=1.1
 # Chatterbox's watermarking library still needs pkg_resources, which newer setuptools no longer includes.
 setuptools<81

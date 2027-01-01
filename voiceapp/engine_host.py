@@ -127,8 +127,9 @@ class EngineHost:
                 raise Problem(f"The model could not be loaded. Details: {answer['error']}")
             self.loaded = True
 
-    def speak(self, text, settings, voice, out, stop):
-        number = self._send(do="speak", text=text, settings=settings, voice=voice, out=str(out))
+    def speak(self, text, settings, voice, out, stop, recording=None):
+        number = self._send(do="speak", text=text, settings=settings, voice=voice, out=str(out),
+                            recording=recording and str(recording))
         answer = self._wait(number, stop, can_leave=False)
         if answer.get("stopped"):
             raise Stopped

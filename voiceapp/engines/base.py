@@ -23,6 +23,8 @@ class Engine:
     seconds_per_letter = 0.5  # first guess on a normal laptop; the app measures the real speed
     load_seconds = 20
     memory_gb = 4
+    best_likeness = False   # true for the engine that came out most like the chosen voice in Act it out
+    changer = ""            # optional connector, using the same folder, that can put a recording in another voice
 
     def __init__(self, folder):
         self.folder = folder
@@ -49,6 +51,10 @@ class Engine:
     # ----- used only inside the worker process -----
     def load(self, check_stop):
         """Load the model. check_stop() raises Stopped; call it often while speaking."""
+        raise NotImplementedError
+
+    def change(self, recording, voice):
+        """Only for connectors named as a changer: return (samples, rate) of the recording in another voice."""
         raise NotImplementedError
 
     def speak(self, text, settings, voice):

@@ -5,5 +5,6 @@
   "engines": [
     {"connector": "voiceapp.engines.chatterbox_turbo:Turbo", "folder": "models/turbo"},
     {"connector": "voiceapp.engines.chatterbox_original:Original", "folder": "models/original"}
-  ]
+  ],
+  "listener": {"python": ".venv/Scripts/python.exe", "model": "small.en"}
 }

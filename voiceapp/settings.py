@@ -25,6 +25,12 @@ class Settings:
         for entry in values["engines"]:
             engine = load_connector(entry["connector"], (base / entry["folder"]).resolve())
             self.engines[engine.id] = engine
+        self.changer = next((load_connector(e.changer, e.folder) for e in self.engines.values() if e.changer), None)
+        # Optional: a Python with faster-whisper, used offline to find where each word is. Without it, positions are estimated.
+        listener = values.get("listener")
+        self.listener = None
+        if isinstance(listener, dict) and listener.get("python"):
+            self.listener = {**listener, "python": str((base / os.path.expandvars(listener["python"])).resolve())}
         for folder in (self.voices, self.results, self.jobs):
             folder.mkdir(parents=True, exist_ok=True)
 

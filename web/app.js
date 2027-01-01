@@ -6,6 +6,7 @@ const BUILT_IN = "built-in";
 
 let engines = [], voices = [], history = [], prefs = {}, progress = null, progressAt = 0;
 let view = "speak", openItem = null, currentJob = null, planNumber = 0, chosenFile = null;
+let itemDetail = null, itemNumber = 0; // the item page: what was fetched for it
 
 /* ---------- small helpers ---------- */
 function h(tag, props = {}, ...children) {
@@ -31,7 +32,7 @@ async function api(path, options = {}) {
     answer = await fetch(path, { method: options.method || (body === undefined ? "GET" : "POST"), headers, body });
   } catch { throw new Error("The app is not answering. Close this window and open it again."); }
   const value = await answer.json().catch(() => ({}));
-  if (!answer.ok) throw new Error(value.problem || "Something went wrong. Please try again.");
+  if (!answer.ok) throw Object.assign(new Error(value.problem || "Something went wrong. Please try again."), { status: answer.status });
   return value;
 }
 const post = (path, body = {}) => api(path, { method: "POST", body });
@@ -91,6 +92,35 @@ const dialValues = () => {
   return Object.fromEntries(engine().controls.map((c) => [c.id, saved[c.id] ?? c.default]));
 };
 
+/* ---------- voice details and filters: pure functions ---------- */
+const MY_VOICES = "My own voices"; // voices without details are grouped and filtered under this
+const groupOf = (voice) => voice.info ? voice.info.category : MY_VOICES;
+function categoriesOf(list) {
+  const found = [...new Set(list.filter((voice) => voice.info).map(groupOf))].filter((name) => name !== MY_VOICES);
+  found.sort((a, b) => a.localeCompare(b));
+  return list.some((voice) => groupOf(voice) === MY_VOICES) ? [MY_VOICES, ...found] : found;
+}
+/* The filter to use now. A saved choice that can't apply becomes "" (everything). */
+function usableFilter(saved, list) {
+  const none = { category: "", gender: "" };
+  if (!saved || !list.some((voice) => voice.info)) return none;
+  return { category: categoriesOf(list).includes(saved.category) ? saved.category : "",
+    gender: ["Female", "Male"].includes(saved.gender) ? saved.gender : "" };
+}
+function matches(voice, filter) {
+  if (filter.category && groupOf(voice) !== filter.category) return false;
+  return !filter.gender || Boolean(voice.info) && voice.info.gender.toLowerCase() === filter.gender.toLowerCase();
+}
+/* What the picker shows. groups is null when no voice has details: then it is a plain list. */
+function pickerList(list, filter, chosen) {
+  if (!list.some((voice) => voice.info)) return { pinned: null, groups: null };
+  const shown = list.filter((voice) => matches(voice, filter));
+  const groups = categoriesOf(shown).map((label) => ({ label, voices: shown.filter((voice) => groupOf(voice) === label) }));
+  const pinned = list.find((voice) => voice.id === chosen && !shown.includes(voice)) || null;
+  return { pinned, groups };
+}
+/* ---------- end of pure functions ---------- */
+
 /* One sound at a time. */
 const sample = new Audio();
 sample.addEventListener("ended", showSampleButtons);
@@ -111,16 +141,29 @@ document.addEventListener("play", (event) => {
   sample.pause(); showSampleButtons();
   document.querySelectorAll("audio").forEach((one) => { if (one !== event.target) one.pause(); });
 }, true);
+function stopAllSound() {
+  sample.pause(); showSampleButtons();
+  document.querySelectorAll("audio").forEach((one) => one.pause());
+}
 
 /* ---------- moving around ---------- */
 function show(name, item = null) {
+  if (name !== "act") finishTake(); // leaving in the middle of a recording keeps it
+  if (name !== "item") leaveItem();
   view = name; openItem = item;
-  for (const one of ["speak", "clone", "item"]) $("view-" + one).hidden = one !== name;
+  for (const one of ["speak", "act", "clone", "item"]) $("view-" + one).hidden = one !== name;
+  $("nav-act").classList.toggle("on", name === "act");
   $("nav-speak").classList.toggle("on", name === "speak");
   $("nav-clone").classList.toggle("on", name === "clone");
   if (name !== "item") $("view-item").replaceChildren();
+  if (name === "act") loadDeliveries();
   document.querySelector("main").scrollTop = 0;
   drawHistory();
+}
+function leaveItem() {
+  closeGraph();
+  closeTrim();
+  $("view-item").querySelectorAll("audio").forEach((one) => one.pause());
 }
 
 function drawHistory() {
@@ -129,6 +172,7 @@ function drawHistory() {
     let status = when(job.created);
     if (job.status === "running") status = `Working: ${job.done} of ${job.total}`;
     if (job.status === "paused") status = `Paused at ${job.done} of ${job.total}`;
+    if (job.status === "draft") status = "Recording, not used yet";
     return h("button", { type: "button", className: "item" + (openItem === job.id ? " on" : ""), title: job.title,
       onclick: doing(() => showItem(job.id)) }, h("b", {}, job.title), h("small", {}, status));
   }));
@@ -137,9 +181,14 @@ function drawHistory() {
 }
 
 /* ---------- job card: progress, paused or finished ---------- */
+/* A fresh reading of my words, as opposed to my recording changed into another voice. */
+const isFresh = (job) => job.mode === "fresh" || Boolean((known.get(job.id) || {}).fresh);
+const hasRecording = (job) => job.has_recording ?? (known.get(job.id) || {}).recording ?? true;
+
 function jobCard(job) {
   const card = h("div", { className: "job" });
   card.job = job;
+  const acted = job.kind === "act", fresh = acted && isFresh(job), piece = acted && !fresh ? "part" : "sentence";
   const act = (label, action, look = "quiet") => {
     const button = h("button", { type: "button", className: look }, label);
     button.addEventListener("click", async () => {
@@ -149,7 +198,9 @@ function jobCard(job) {
     });
     return button;
   };
-  const player = (extra) => h("audio", { controls: true, preload: "metadata", src: `/api/jobs/${job.id}/sound?${extra}` });
+  const newest = versions.has(job.id) ? `&v=${encodeURIComponent(versions.get(job.id))}` : "";
+  const player = (extra) => h("audio", { controls: true, preload: "metadata",
+    src: `/api/jobs/${job.id}/sound?${extra}${extra === "done" ? newest : ""}` });
 
   if (job.status === "running") {
     const bar = h("div"), title = h("h2"), used = h("span"), left = h("span"), now = h("p", { className: "now" });
@@ -160,17 +211,18 @@ function jobCard(job) {
       const p = progress && progress.id === job.id ? progress : null;
       if (!p) return;
       const extra = (Date.now() - progressAt) / 1000;
-      title.textContent = { loading: "Getting the voice model ready. This can take a minute…", joining: "Joining the sentences…",
-        stopping: "Stopping…" }[p.phase] || `Speaking sentence ${Math.min(p.done + 1, p.total)} of ${p.total}`;
+      title.textContent = { loading: "Getting the voice model ready. This can take a minute…",
+        joining: fresh ? "Putting your delivery on the new voice…" : `Joining the ${piece}s…`,
+        stopping: "Stopping…" }[p.phase] || `${acted && !fresh ? "Changing part" : "Speaking sentence"} ${Math.min(p.done + 1, p.total)} of ${p.total}`;
       bar.style.width = `${Math.max(2, 100 * p.done / p.total)}%`;
       used.textContent = `Time used: ${clock(p.seconds_used + extra)}`;
       left.textContent = p.phase === "stopping" ? "" : `Time left: ${roughly(Math.max(5, p.seconds_left - extra))}`;
-      now.textContent = p.phase === "speaking" ? p.now : "";
+      now.textContent = p.phase === "speaking" && !acted ? p.now : "";
       stop.disabled = p.phase === "stopping";
     };
     card.update();
   } else if (job.status === "paused") {
-    card.append(h("h2", {}, `Paused. ${job.done} of ${plural(job.total, "sentence")} finished.`));
+    card.append(h("h2", {}, `Paused. ${job.done} of ${plural(job.total, piece)} finished.`));
     if (job.problem) card.append(h("div", { className: "note" }, job.problem));
     const buttons = h("div", { className: "buttons" }, act("Resume", async () => {
       const { seconds_left: left } = await api(`/api/jobs/${job.id}`);
@@ -182,25 +234,61 @@ function jobCard(job) {
     }, "main"));
     if (job.done) buttons.append(
       act("Listen so far", async () => {
-        if (!card.querySelector("audio")) card.insertBefore(player(`n=${job.done}`), buttons);
-        await card.querySelector("audio").play();
+        if (!card.soFar) card.insertBefore(card.soFar = player(`n=${job.done}`), buttons);
+        await card.soFar.play();
       }),
       act("Save the finished part", async () => {
         const kept = await post(`/api/jobs/${job.id}/keep`);
         toast(`Saved as ${kept.file}`);
       }));
+    if (acted) recordingButtons(card, job, act, buttons);
     card.append(buttons);
+    if (acted) card.append(h("p", { className: "hint" }, `To choose another voice${fresh ? " or other words" : " or another part"}, press ` +
+      `“${hasRecording(job) ? "Use this recording again" : "Use this delivery with another voice"}”.`));
   } else {
     card.append(h("h2", {}, "Ready to play"));
-    if (job.file_exists === false) card.append(h("div", { className: "note" },
-      "The sound file has been moved or deleted, so it can't be played. The text is still here, so you can use it again."));
-    else card.append(player("done"), h("div", { className: "buttons" },
+    // A fresh reading keeps its sound with the item, so it still plays when the saved file has gone.
+    if (job.file_exists === false) card.append(h("div", { className: "note" }, fresh
+      ? "The saved file has been moved or deleted. You can still hear it here and save it again."
+      : `The sound file has been moved or deleted, so it can't be played. The ${acted ? "recording" : "text"} is still here, so you can use it again.`));
+    if (job.file_exists !== false || fresh) card.append(player("done"), h("div", { className: "buttons" },
       h("a", { className: "quiet button", href: `/api/jobs/${job.id}/sound?download=true`, download: "" }, "Download"),
       act("Open folder", () => post(`/api/jobs/${job.id}/folder`))));
     card.append(h("p", { className: "hint" }, `${clock(job.audio_seconds || 0)} of speech, made in ${clock(job.seconds_used)}. ` +
       `Saved as ${job.file}`));
+    finishedButtons(card, job, act);
   }
   return card;
+}
+
+/* The recording behind an acted item stays within reach, also when changing the voice was stopped. */
+function recordingButtons(card, job, act, buttons) {
+  const recorded = hasRecording(job);
+  const mine = recorded ? h("audio", { controls: true, preload: "metadata", hidden: true, src: `/api/jobs/${job.id}/recording/sound` }) : null;
+  if (recorded) buttons.append(act("Listen to my recording", async () => { mine.hidden = false; await mine.play(); }));
+  buttons.append(act(recorded ? "Use this recording again" : "Use this delivery with another voice", async () => {
+    const made = await post(`/api/jobs/${job.id}/again`);
+    await refresh();
+    await showItem(made.id);
+  }));
+  if (mine) card.append(mine);
+}
+/* What else can be done with a finished item. */
+function finishedButtons(card, job, act) {
+  const here = view === "item" || card.onItemPage;
+  const buttons = h("div", { className: "buttons" });
+  const detail = itemDetail && itemDetail.id === job.id ? itemDetail : null;
+  if (!(detail && detail.why_not_shape)) buttons.append(act("Shape how it's said", async () => {
+    await showItem(job.id);
+    if (itemDetail && itemDetail.id === job.id) shapeItem();
+  }, here ? "main" : "quiet"));
+  if (job.kind === "act") {
+    recordingButtons(card, job, act, buttons);
+  }
+  card.append(buttons);
+}
+function shapeItem() {
+  if (itemDetail.pieces && !itemDetail.why_not_shape) openGraph(itemDetail, $("item-graph"));
 }
 
 /* Replace a card only when its status changes, so a playing sound is not interrupted. */
@@ -215,20 +303,36 @@ function placeCard(box, job) {
 }
 
 async function showItem(id) {
+  // Already on screen: don't rebuild it, or an open graph and its undo steps would be lost.
+  if (view === "item" && openItem === id && itemDetail && itemDetail.id === id) return;
+  await buildItem(id);
+}
+async function buildItem(id) {
+  const number = ++itemNumber;
   const job = await api(`/api/jobs/${id}`);
-  const box = $("view-item");
+  if (number !== itemNumber) return;
+  leaveItem();
+  itemDetail = job;
+  if (job.mode === "fresh" || job.has_recording !== undefined)
+    known.set(id, { fresh: job.mode === "fresh", recording: job.has_recording !== false });
+  if (job.version) newVersion(id, job.version);
+  const box = $("view-item"), acted = job.kind === "act", draft = job.status === "draft";
   const engineInfo = engines.find((one) => one.id === job.engine);
   const dials = Object.entries(job.settings).map(([key, value]) => {
     const control = engineInfo && engineInfo.controls.find((c) => c.id === key);
     return h("span", {}, `${control ? control.name : key}: ${nice(value)}`);
   });
-  const card = h("div", { id: "item-card" });
+  const card = h("div", { id: "item-card" }), trim = draft ? trimScreen(job) : null;
   box.replaceChildren(
     h("h1", { id: "item-title" }, job.title),
-    h("div", { className: "facts" }, h("span", {}, when(job.created)), h("span", {}, job.engine_name),
-      h("span", {}, `Voice: ${job.voice_name}`), ...dials),
-    card,
-    h("div", { className: "panel" },
+    h("div", { className: "facts" }, h("span", {}, when(job.created)), ...(draft
+      ? hasRecording(job) ? [h("span", {}, "Recording, not used yet"), h("span", {}, `Length: ${clock(job.seconds)}`)]
+        : [h("span", {}, "Saved delivery, not used yet")]
+      : [h("span", {}, job.engine_name), h("span", {}, `Voice: ${job.voice_name}`), ...dials])),
+    draft ? trim.node : card,
+    job.mode === "fresh" && job.status === "done" ? followPanel(job) : "",
+    h("div", { id: "item-graph" }, job.why_not_shape ? h("div", { className: "note" }, job.why_not_shape) : null),
+    acted ? "" : h("div", { className: "panel" },
       h("div", { className: "panel-head" }, h("h2", {}, "Text"),
         h("button", { type: "button", className: "quiet", onclick: doing(() => reuse(job)) }, "Use this text and settings again")),
       h("div", { className: "full-text" }, job.text)),
@@ -236,7 +340,9 @@ async function showItem(id) {
       h("button", { type: "button", className: "quiet", onclick: doing(() => renameItem(id)) }, "Rename"),
       h("button", { type: "button", className: "quiet danger", onclick: doing(() => deleteItem(id)) }, "Delete")));
   show("item", id);
-  placeCard(card, job);
+  if (job.mode === "fresh" && job.status === "done") watchDrawings($("item-graph"));
+  if (draft) await trim.ready();
+  else placeCard(card, job);
 }
 
 async function renameItem(id) {
@@ -249,12 +355,21 @@ async function renameItem(id) {
   if (openItem === id) $("item-title").textContent = history.find((one) => one.id === id).title;
 }
 
+function deletedText(job) {
+  const recorded = hasRecording(job);
+  if (job.status === "draft") return `${recorded ? "The recording" : "This item"} moves to the Recycle Bin.`;
+  const acted = job.kind === "act", mine = acted && recorded ? "your recording and " : "";
+  const also = [(job.shaped_files || []).length && "the shaped ones", (job.versions || []).length && "the saved versions"]
+    .filter(Boolean);
+  const rest = job.status !== "done" ? `its finished ${acted ? "parts" : "sentences"}`
+    : also.length ? `its sound files, also ${also.join(" and ")},` : "its sound file";
+  return `It leaves your history, and ${mine}${rest} move${!mine && rest === "its sound file" ? "s" : ""} to the Recycle Bin.`;
+}
 async function deleteItem(id) {
   const job = history.find((one) => one.id === id);
   if (job.status === "running") throw new Error("This is still being made. Press Stop first.");
   const sure = await ask({ title: `Delete “${job.title}”?`, yes: "Delete",
-    text: job.status === "done" ? "It leaves your history, and its sound file moves to the Recycle Bin."
-      : "It leaves your history, and its finished sentences move to the Recycle Bin." });
+    text: deletedText(job) });
   if (!sure) return;
   // Let go of this item's sound only; Windows will not delete a file that is being played.
   const players = [...document.querySelectorAll("audio")].filter((one) => one.src.includes(`/jobs/${id}/`));
@@ -262,6 +377,7 @@ async function deleteItem(id) {
   players.forEach((one) => { one.pause(); one.removeAttribute("src"); one.load(); });
   try { await api(`/api/jobs/${id}`, { method: "DELETE" }); }
   catch (error) { players.forEach((one, n) => { one.src = sources[n]; }); throw error; }
+  choices.delete(id);
   if (currentJob === id) { currentJob = null; $("current").replaceChildren(); }
   await refresh();
   show("speak");
@@ -319,14 +435,45 @@ function drawEngine() {
   makePlan();
 }
 
-const tooShort = (voice) => voice.seconds <= engine().min_sample_seconds;
-function drawVoicePicker() {
-  const options = [h("option", { value: BUILT_IN }, "Built-in voice")];
-  for (const voice of voices) {
-    const why = voice.seconds === 0 ? " (can't be read)" : tooShort(voice) ? " (too short)" : "";
-    options.push(h("option", { value: voice.id, disabled: Boolean(why) }, voice.name + why));
+const tooShort = (voice, min = engine().min_sample_seconds) => voice.seconds <= min;
+const filterNow = () => usableFilter(prefs.filter, voices);
+function voiceOption(voice, min) {
+  const why = voice.seconds === 0 ? " (can't be read)" : tooShort(voice, min) ? " (too short)" : "";
+  return h("option", { value: voice.id, disabled: Boolean(why) }, voice.name + why);
+}
+function drawFilters() {
+  const filter = filterNow(), any = voices.some((voice) => voice.info);
+  const choices = { category: [["", "All categories"], ...categoriesOf(voices).map((name) => [name, name])],
+    gender: [["", "Any"], ["Female", "Female"], ["Male", "Male"]] };
+  for (const place of ["speak", "clone", "act"]) {
+    if (!$(`${place}-filters`)) continue; // Act it out has these only while a recording is open
+    $(`${place}-filters`).hidden = !any;
+    for (const [kind, list] of Object.entries(choices)) {
+      const select = $(`${place}-${kind}`);
+      select.replaceChildren(...list.map(([value, label]) => h("option", { value }, label)));
+      select.value = filter[kind];
+    }
   }
-  $("voice").replaceChildren(...options);
+}
+function setFilter(kind, value) {
+  prefs.filter = { ...filterNow(), [kind]: value };
+  savePrefs();
+  drawVoices();
+}
+function voiceOptions(chosen, min) {
+  const { pinned, groups } = pickerList(voices, filterNow(), chosen);
+  const option = (voice) => voiceOption(voice, min);
+  const options = [h("option", { value: BUILT_IN }, "Built-in voice")];
+  if (!groups) options.push(...voices.map(option));
+  else {
+    if (pinned) options.unshift(option(pinned));
+    if (!groups.length) options.push(h("option", { disabled: true }, "No voices match these filters"));
+    options.push(...groups.map((group) => h("optgroup", { label: group.label }, ...group.voices.map(option))));
+  }
+  return options;
+}
+function drawVoicePicker() {
+  $("voice").replaceChildren(...voiceOptions(prefs.voice, engine().min_sample_seconds));
   const wanted = voices.find((voice) => voice.id === prefs.voice);
   if (wanted && tooShort(wanted)) toast(`The sample “${wanted.name}” is too short for ${engine().name}, so the built-in voice is chosen.`);
   if (!wanted || tooShort(wanted)) prefs.voice = BUILT_IN;
@@ -338,6 +485,10 @@ function drawPreviewButton() {
   $("preview-voice").disabled = prefs.voice === BUILT_IN;
   $("preview-voice").title = prefs.voice === BUILT_IN ? "The built-in voice has no sample to play. Generate a short sentence to hear it."
     : "Listen to this sample";
+  const info = (voices.find((voice) => voice.id === prefs.voice) || {}).info;
+  const about = info ? [info.description, info.accent && `Accent: ${info.accent}`].filter(Boolean).join(" · ") : "";
+  $("voice-about").textContent = about;
+  $("voice-about").hidden = !about;
   showSampleButtons();
 }
 
@@ -426,6 +577,7 @@ async function saveVoice() {
     const answer = await api("/api/voices", { method: "POST", body: form });
     voices = answer.voices;
     prefs.voice = answer.voice;
+    prefs.filter = null; // or the new voice could be hidden from the list just below
     savePrefs();
     const saved = voices.find((voice) => voice.id === answer.voice);
     say("good", `Saved “${saved.name}”. It is now chosen in the voice picker. `,
@@ -438,15 +590,34 @@ async function saveVoice() {
   } catch (error) { say("bad", error.message); }
   button.disabled = false;
 }
+function voiceText(voice) {
+  const info = voice.info || {};
+  const length = voice.seconds ? `${voice.seconds.toFixed(1)} seconds` : "This file can't be read";
+  const box = h("div", {}, voice.name, h("small", {}, [length, info.category, info.accent].filter(Boolean).join(" · ")));
+  if (info.description) box.append(h("small", {}, info.description));
+  if (info.tags && info.tags.length) box.append(h("span", { className: "voice-tags" },
+    ...info.tags.map((tag) => h("span", { className: "voice-tag" }, tag))));
+  const credits = [["Source", info.source], ["Licence", info.licence], ["Credit", info.credit]].filter(([, value]) => value);
+  if (credits.length) box.append(h("details", {}, h("summary", {}, "Source and credit"),
+    ...credits.map(([label, value]) => h("small", {}, `${label}: ${value}`))));
+  return box;
+}
 function drawVoices() {
-  $("voices").replaceChildren(...voices.map((voice) => h("div", { className: "voice" },
-    h("div", {}, voice.name, h("small", {}, voice.seconds ? `${voice.seconds.toFixed(1)} seconds` : "This file can't be read")),
+  drawFilters();
+  const filter = filterNow(), shown = voices.filter((voice) => matches(voice, filter));
+  $("voices").replaceChildren(...shown.map((voice) => h("div", { className: "voice" },
+    voiceText(voice),
     h("button", { type: "button", className: "quiet", "data-sample": voice.id, disabled: !voice.seconds,
       onclick: () => playSample(voice.id) }, "Listen"),
     h("button", { type: "button", className: "quiet", onclick: doing(() => renameVoice(voice)) }, "Rename"),
     h("button", { type: "button", className: "quiet danger", onclick: doing(() => deleteVoice(voice)) }, "Delete"))));
   if (!voices.length) $("voices").append(h("p", { className: "hint" }, "No voices yet."));
+  else if (!shown.length) $("voices").append(h("p", { className: "hint" },
+    "No voices match these filters. Choose “All categories” and “Any” to see them all."));
+  $("voice-count").hidden = !voices.some((voice) => voice.info);
+  $("voice-count").textContent = `${shown.length} of ${plural(voices.length, "voice")}`;
   drawVoicePicker();
+  drawActVoice();
 }
 async function renameVoice(voice) {
   const name = await ask({ title: `Rename “${voice.name}”?`, text: "This renames the sample file in your voices folder.",
@@ -455,6 +626,7 @@ async function renameVoice(voice) {
   stopSample();
   const answer = await post(`/api/voices/${encodeURIComponent(voice.id)}/rename`, { name });
   if (prefs.voice === voice.id) { prefs.voice = answer.voice; savePrefs(); }
+  if (prefs.actVoice === voice.id) { prefs.actVoice = answer.voice; savePrefs(); }
   voices = answer.voices;
   drawVoices();
 }
@@ -484,9 +656,14 @@ function drawCards() {
   placeCard($("current"), job || null);
   $("generate").disabled = Boolean(progress);
   $("generate").title = progress ? "Wait for the current speech to finish, or press Stop." : "";
-  if (view === "item" && $("item-card")) {
+  drawGo();
+  if (view === "item" && itemDetail && itemDetail.id === openItem) {
     const open = history.find((one) => one.id === openItem);
-    if (open) placeCard($("item-card"), open);
+    if (!open) return;
+    if (open.status !== itemDetail.status) { // for example it has just finished: the page has other parts now
+      itemDetail.status = open.status;
+      doing(() => buildItem(open.id))();
+    } else if ($("item-card")) placeCard($("item-card"), open);
   }
 }
 function connect() {
@@ -512,6 +689,7 @@ function setTheme(theme) {
 async function start() {
   const answer = await api("/api/start");
   ({ engines, voices, history } = answer);
+  actInfo = answer.act;
   prefs = answer.prefs && typeof answer.prefs === "object" ? answer.prefs : {};
   setProgress(answer.progress);
   setTheme(["light", "dark"].includes(prefs.theme) ? prefs.theme : "auto");
@@ -521,9 +699,12 @@ async function start() {
     prefs.theme = button.dataset.themeChoice; setTheme(prefs.theme); savePrefs();
   }));
   $("nav-speak").addEventListener("click", () => show("speak"));
+  $("nav-act").addEventListener("click", () => { if (view !== "act") { buildAct(); stopAllSound(); } show("act"); });
   $("nav-clone").addEventListener("click", () => show("clone"));
   $("text").addEventListener("input", () => { prefs.draft = $("text").value; savePrefs(); makePlan(); });
-  $("voice").addEventListener("change", () => { sample.pause(); prefs.voice = $("voice").value; savePrefs(); drawPreviewButton(); });
+  $("voice").addEventListener("change", () => { sample.pause(); prefs.voice = $("voice").value; savePrefs(); drawVoicePicker(); });
+  for (const place of ["speak", "clone"]) for (const kind of ["category", "gender"])
+    $(`${place}-${kind}`).addEventListener("change", (event) => setFilter(kind, event.target.value));
   $("preview-voice").addEventListener("click", () => playSample(prefs.voice));
   $("reset").addEventListener("click", () => {
     prefs.dials = { ...prefs.dials, [engine().id]: {} }; savePrefs(); drawEngine();
@@ -547,9 +728,14 @@ async function start() {
     event.preventDefault();
     drop.classList.toggle("over", name === "dragover" && drop.contains(event.target));
     if (name === "drop" && view === "clone") chooseFile(event.dataTransfer.files[0]);
+    const other = $("act-drop");
+    if (other) other.classList.toggle("over", name === "dragover" && other.contains(event.target));
+    if (name === "drop" && view === "act") bringIn(event.dataTransfer.files[0]);
   });
 
   if (progress) currentJob = progress.id;
+  buildAct();
+  if (navigator.mediaDevices) navigator.mediaDevices.addEventListener("devicechange", listMicrophones);
   show("speak");
   drawEngine();
   drawVoices();

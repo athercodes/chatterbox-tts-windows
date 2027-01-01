@@ -1,12 +1,50 @@
 """Voice samples: list, check, save, rename, delete."""
+import json
+import logging
+import os
 import threading
+import time
 
 from . import windows
-from .files import Problem, clean_name, patiently, place_without_overwriting
+from .files import Problem, clean_name, patiently, place_without_overwriting, write_json
 
 SOUND_FILES = (".wav", ".mp3")
 KEEP_SECONDS = 30
 BUILT_IN = "built-in"
+DETAILS = "voices.json"  # optional details about the samples, kept beside them
+TEXT_FIELDS = ("name", "category", "gender", "accent", "description", "sample_path", "source", "licence", "credit")
+
+log = logging.getLogger("voiceapp")
+
+
+def _text(value):
+    return value.encode("utf-8", "replace").decode("utf-8").strip() if isinstance(value, str) else ""
+
+
+def _clean(entry):
+    """Only known fields of the right kind, or None. A hand-edited file must never break the list."""
+    if not isinstance(entry, dict):
+        return None
+    info = {key: _text(entry.get(key)) for key in TEXT_FIELDS}
+    if not info["category"] or not info["gender"]:
+        return None
+    tags, scores = entry.get("tags"), entry.get("scores")
+    info["tags"] = [_text(tag) for tag in tags if _text(tag)] if isinstance(tags, list) else []
+    info["scores"] = {_text(key): value for key, value in scores.items()
+                      if type(value) in (int, float) and abs(value) < 1e9} if isinstance(scores, dict) else {}
+    return info
+
+
+def _without(entries, *names):
+    """A copy without the entries for these file names, whatever their capitals."""
+    gone = {name.lower() for name in names}
+    return {key: value for key, value in entries.items() if key.lower() not in gone}
+
+
+def _entry(entries, name):
+    if name in entries:
+        return entries[name]
+    return next((value for key, value in entries.items() if key.lower() == name.lower()), None)
 
 
 class Voices:
@@ -15,21 +53,79 @@ class Voices:
         self.engines = settings.engines
         self.checked = {}
         self.lock = threading.Lock()
+        self.details = self.folder / DETAILS
+        self.read = (None, {})  # the file's time and size, and the cleaned details by lower-case name
+
+    def _load(self):
+        """The details file as (entries, damaged). Raises OSError if it is there but can't be opened."""
+        try:
+            document = json.loads(patiently(lambda: self.details.read_text(encoding="utf-8-sig"), tries=5))
+            if document.get("version", 1) != 1 or not isinstance(document["voices"], dict):
+                return {}, True
+        except FileNotFoundError:
+            return {}, False
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            return {}, True
+        return document["voices"], False
+
+    def _infos(self):
+        """Cleaned details for list(), read again only when the file changes. Never raises, never locks."""
+        try:
+            stat = self.details.stat()
+            key = (stat.st_mtime_ns, stat.st_size)
+            if key == self.read[0]:
+                return self.read[1]
+            entries = self._load()[0]
+        except OSError:
+            return {}
+        infos = {}
+        for name, entry in entries.items():
+            infos[name.lower()] = _clean(entry) or infos.get(name.lower())
+        self.read = (key, infos)
+        return infos
+
+    def _save(self, entries, damaged=False):
+        if damaged:  # keep what was there; os.rename never replaces an earlier copy
+            stamp, number = time.strftime("%Y%m%d-%H%M%S"), 1
+            while True:
+                aside = self.folder / f"voices.damaged-{stamp}{'' if number == 1 else f'_{number}'}.json"
+                try:
+                    patiently(lambda: os.rename(self.details, aside))
+                    break
+                except FileExistsError:
+                    number += 1
+        # A broken character in one hand-edited entry must not stop the others from being saved.
+        entries = json.loads(json.dumps(entries, ensure_ascii=False).encode("utf-8", "replace"))
+        write_json(self.details, {"version": 1, "voices": entries})
+        self.read = (None, {})
+
+    def set_info(self, voice_id, info):
+        """Save details for a voice that is already in the folder."""
+        with self.lock:
+            name = next((voice["id"] for voice in self.list() if voice["id"].lower() == voice_id.lower()), None)
+            if name is None:
+                self.path(voice_id)  # explains that the voice is gone
+            entry = _clean({**info, "sample_path": name})
+            if entry is None:
+                raise Problem("A voice's details need a category and a gender.")
+            entries, damaged = self._load()
+            self._save({**_without(entries, name), name: entry}, damaged)
 
     def list(self):
         import soundfile as sf
-        found = []
+        found, infos = [], self._infos()
         for path in sorted(self.folder.iterdir(), key=lambda p: p.name.lower()):
             if path.suffix.lower() not in SOUND_FILES or not path.is_file():
                 continue
-            info = path.stat()
-            key = (path.name, info.st_mtime_ns, info.st_size)
+            stat = path.stat()
+            key = (path.name, stat.st_mtime_ns, stat.st_size)
             if key not in self.checked:
                 try:
                     self.checked[key] = sf.info(str(path)).duration
                 except Exception:
                     self.checked[key] = 0
-            found.append({"id": path.name, "name": path.stem, "seconds": self.checked[key]})
+            found.append({"id": path.name, "name": path.stem, "seconds": self.checked[key],
+                          "info": infos.get(path.name.lower())})
         names = [voice["name"].lower() for voice in found]
         for voice in found:  # anna.wav and anna.mp3 need telling apart
             if names.count(voice["name"].lower()) > 1:
@@ -108,16 +204,44 @@ class Voices:
                 notes.append(f"It is {seconds:.0f} seconds long. That works, but 10 to 15 seconds is best.")
             sf.write(str(temporary), audio, rate, format="WAV", subtype="PCM_16")
             path = place_without_overwriting(temporary, self.folder, name)
+            try:  # details left by a file that was removed outside the app don't belong to this recording
+                entries = self._load()[0]
+                if _entry(entries, path.name) is not None:
+                    self._save(_without(entries, path.name))
+            except (OSError, ValueError):
+                log.warning("could not tidy %s", DETAILS, exc_info=True)
             return path.name, notes
 
     def rename(self, voice_id, wanted):
         with self.lock:
             old = self.path(voice_id)
             new = old.with_name(self._new_name(wanted, ignore=old.name) + old.suffix)
-            if new.name != old.name:
-                patiently(lambda: old.rename(new))
+            if new.name == old.name:
+                return new.name
+            entries = self._load()[0]  # before touching the sample, so a locked file stops the rename
+            patiently(lambda: old.rename(new))
+            entry = _entry(entries, old.name)
+            if entry is None and _entry(entries, new.name) is None:
+                return new.name
+            entries = _without(entries, old.name, new.name)
+            if isinstance(entry, dict):
+                entries[new.name] = {**entry, "name": new.stem, "sample_path": new.name}
+            elif entry is not None:
+                entries[new.name] = entry
+            try:
+                self._save(entries)
+            except BaseException:
+                patiently(lambda: new.rename(old))
+                raise
             return new.name
 
     def delete(self, voice_id):
         with self.lock:
-            windows.recycle(self.path(voice_id))
+            path = self.path(voice_id)
+            windows.recycle(path)
+            try:
+                entries = self._load()[0]
+                if _entry(entries, path.name) is not None:
+                    self._save(_without(entries, path.name))
+            except (OSError, ValueError):  # the sample is gone; details without a file are ignored
+                log.warning("could not tidy %s", DETAILS, exc_info=True)

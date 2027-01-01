@@ -76,17 +76,26 @@ def ask_running_copy(runtime):
         return False
 
 
-def free_socket():
-    """Let Windows choose a free port, reachable from this computer only."""
+def free_socket(wanted=0):
+    """The same port as last time if it is free, so Edge remembers that the microphone is allowed. Otherwise any free one.
+    Reachable from this computer only."""
     kept = []
     try:
         while True:
             listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-            listener.bind(("127.0.0.1", 0))
+            try:
+                listener.bind(("127.0.0.1", wanted))
+            except OSError:
+                listener.close()
+                if not wanted:
+                    raise
+                wanted = 0
+                continue
             if listener.getsockname()[1] not in NEVER:
                 return listener
             kept.append(listener)
+            wanted = 0
     finally:
         for listener in kept:
             listener.close()
@@ -118,8 +127,11 @@ def run(settings, runtime, show):
     import uvicorn
     from .server import create_app
 
-    listener = free_socket()
+    port_file = settings.data / "port.json"
+    before = read_json(port_file, 0)
+    listener = free_socket(before if type(before) is int and 1024 <= before <= 65535 else 0)
     port = listener.getsockname()[1]
+    write_json(port_file, port)
     window = Window(f"http://127.0.0.1:{port}/", settings.data / "window")
     app = create_app(settings, port, window.show if show else lambda: False)
     server = uvicorn.Server(uvicorn.Config(app, log_config=None, access_log=False, timeout_graceful_shutdown=2))

@@ -20,7 +20,7 @@ def ours():
     """Python processes running this app, and Edge processes using its private profile."""
     text = subprocess.run(["powershell", "-NoProfile", "-Command",
         "Get-CimInstance Win32_Process | Where-Object { ($_.Name -eq 'pythonw.exe' -and $_.CommandLine -like '*start.pyw*') -or $_.CommandLine -like "
-        "'*voiceapp.worker*' -or $_.CommandLine -like '*" + str(Settings().data / "window") + "*' } | "
+        "'*voiceapp.worker*' -or $_.CommandLine -like '*voiceapp\\listener.py*' -or $_.CommandLine -like '*" + str(Settings().data / "window") + "*' } | "
         "ForEach-Object { \"$($_.ProcessId) $($_.Name)\" }"], capture_output=True, text=True).stdout
     return [line for line in text.splitlines() if line.strip() and "powershell" not in line]
 

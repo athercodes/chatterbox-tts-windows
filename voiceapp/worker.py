@@ -65,7 +65,10 @@ def main():
                 import numpy as np
                 import soundfile as sf
                 check_stop()
-                audio, rate = engine.speak(command["text"], command["settings"], command["voice"])
+                if command.get("recording"):
+                    audio, rate = engine.change(command["recording"], command["voice"])
+                else:
+                    audio, rate = engine.speak(command["text"], command["settings"], command["voice"])
                 check_stop()
                 audio = np.clip(np.nan_to_num(np.asarray(audio, dtype="float32")), -1, 1)
                 if not len(audio):

@@ -1,0 +1,34 @@
+name: end to end
+
+# Follows the README on a clean Windows machine, real models included. Slow, so it is started by hand.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install as the README says
+        run: |
+          py -3.12 -m venv .venv
+          .\.venv\Scripts\python -m pip install -r requirements.txt
+          .\.venv\Scripts\hf download ResembleAI/chatterbox-turbo --exclude s3gen.safetensors --local-dir models/turbo
+          .\.venv\Scripts\hf download Systran/faster-whisper-small.en
+          .\.venv\Scripts\python -m voiceapp.shortcut
+      - name: Use the app
+        run: |
+          .\.venv\Scripts\python -m pip install playwright
+          .\.venv\Scripts\python tests\end_to_end.py pictures
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pictures
+          path: pictures

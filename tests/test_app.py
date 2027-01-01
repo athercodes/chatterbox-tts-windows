@@ -2,10 +2,12 @@
 import json
 import io
 import shutil
+import subprocess
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 import soundfile as sf
@@ -13,10 +15,11 @@ from fastapi.testclient import TestClient
 
 from tests.fake_engine import Fake, FakePlain
 from voiceapp import windows
-from voiceapp.files import clean_name
+from voiceapp.files import Problem, clean_name
 from voiceapp.server import create_app
-from voiceapp.settings import Settings
+from voiceapp.settings import APP, Settings
 from voiceapp.textplan import plan, spoken_text
+from voiceapp.voices import Voices
 
 TURBO, NONE = Fake("").tag_groups(), []
 PORT = 5000
@@ -75,7 +78,9 @@ class TextTests(unittest.TestCase):
         self.assertEqual(clean_name("Zoë 李"), "Zoë 李")
 
 
-class AppTests(unittest.TestCase):
+class AppCase(unittest.TestCase):
+    """Opens the app on temporary folders with the pretend engine."""
+
     def setUp(self):
         self.root = Path(tempfile.mkdtemp())
         (self.root / "settings.json").write_text(json.dumps({
@@ -126,6 +131,8 @@ class AppTests(unittest.TestCase):
     def add_voice(self, data, name="Ann", file="a.wav"):
         return self.client.post("/api/voices", files={"file": (file, data)}, data={"name": name})
 
+
+class AppTests(AppCase):
     def test_make_twice_never_overwrites_and_keeps_model(self):
         first = self.wait(self.make("Hello there, this is a first test."))
         worker = self.jobs.host.process.pid
@@ -136,7 +143,7 @@ class AppTests(unittest.TestCase):
         third = self.wait(self.make("Another engine now, please.", engine="fake-plain"))
         self.assertNotEqual(worker, self.jobs.host.process.pid)
         self.assertEqual(third["engine"], "fake-plain")
-        self.assertEqual([p.suffix for p in (self.settings.jobs / first["id"]).iterdir()], [".json", ".json"])
+        self.assertEqual([p.suffix for p in (self.settings.jobs / first["id"]).iterdir()], [".wav", ".json", ".json"])  # the sentence is kept for its graph
         ranged = self.client.get(f"/api/jobs/{first['id']}/sound", headers={"Range": "bytes=0-99"})
         self.assertEqual((ranged.status_code, len(ranged.content)), (206, 100))
         saved = self.client.get(f"/api/jobs/{first['id']}/sound?download=true")
@@ -267,8 +274,8 @@ class AppTests(unittest.TestCase):
         windows.recycle = self.real
         with open(job["file"], "rb"):
             answer = self.client.delete(f"/api/jobs/{job['id']}")
-        self.assertEqual(answer.status_code, 500)
-        self.assertIn("Recycle Bin", answer.json()["problem"])
+        self.assertEqual(answer.status_code, 400)
+        self.assertIn("in use", answer.json()["problem"])
         self.assertTrue((self.settings.jobs / job["id"] / "job.json").is_file())
         self.assertTrue(Path(job["file"]).is_file())
 
@@ -313,6 +320,21 @@ class AppTests(unittest.TestCase):
         time.sleep(2.2)
         self.assertLessEqual(self.jobs.progress()["seconds_left"], first - 2)
 
+    def test_broken_values_in_details_harm_nothing(self):
+        for name in ("Ann", "Bob"):
+            self.add_voice(tone(12), name)
+        details = self.settings.voices / "voices.json"
+        details.write_text('{"version": 1, "voices": {"Ann.wav": {"category": "Comedy", "gender": "Female", "scores": {"a": 1'
+                           + "0" * 400 + ', "b": 7}}, "Bob.wav": {"category": "Comedy", "gender": "Male", "description": "\\ud800"}, '
+                           '"bob.wav": 5}}', encoding="utf-8")
+        listed = {voice["id"]: voice["info"] for voice in self.client.get("/api/voices").json()}
+        self.assertEqual(listed["Ann.wav"]["scores"], {"b": 7})
+        self.assertEqual(listed["Bob.wav"]["gender"], "Male")
+        self.assertEqual(self.client.post("/api/voices/Ann.wav/rename", json={"name": "Cat"}).status_code, 200)
+        self.assertEqual(self.client.delete("/api/voices/Bob.wav").status_code, 200)
+        saved = json.loads(details.read_text(encoding="utf-8"))["voices"]
+        self.assertEqual(list(saved), ["Cat.wav"])
+
     def test_other_pages_are_refused(self):
         from fastapi.testclient import TestClient as Client
         bare = Client(self.app, base_url=f"http://127.0.0.1:{PORT}")
@@ -337,6 +359,164 @@ class AppTests(unittest.TestCase):
         self.open()
         self.assertEqual(self.client.get("/api/start").json()["history"], [])
         self.assertEqual(self.client.get("/").status_code, 200)
+
+
+DETAILS = {"category": "Comedy", "gender": "Female", "accent": "British", "description": "Dry and playful.",
+           "tags": ["deadpan"], "scores": {"prosody_and_pitch_range": 8}, "source": "A test", "licence": "CC0",
+           "credit": "Nobody"}
+
+
+class VoiceDetailTests(unittest.TestCase):
+    setUp, tearDown = AppTests.setUp, AppTests.tearDown
+    fake_recycle, open, add_voice = AppTests.fake_recycle, AppTests.open, AppTests.add_voice
+    make, wait = AppTests.make, AppTests.wait
+
+    def voices(self):
+        return Voices(self.settings)
+
+    def listed(self):
+        answer = self.client.get("/api/start")
+        self.assertEqual(answer.status_code, 200, answer.text)
+        return {voice["id"]: voice["info"] for voice in answer.json()["voices"]}
+
+    def saved(self):
+        return json.loads((self.settings.voices / "voices.json").read_text(encoding="utf-8"))["voices"]
+
+    def with_details(self, name="Ann"):
+        voice = self.add_voice(tone(12), name).json()["voice"]
+        self.voices().set_info(voice, {**DETAILS, "name": name})
+        return voice
+
+    def rename(self, voice, name, code=200):
+        answer = self.client.post(f"/api/voices/{voice}/rename", json={"name": name})
+        self.assertEqual(answer.status_code, code, answer.text)
+
+    def test_details_are_listed_and_others_still_work(self):
+        self.add_voice(tone(12), "Plain")
+        self.assertEqual(self.listed(), {"Plain.wav": None})
+        self.assertFalse((self.settings.voices / "voices.json").exists())
+        self.with_details()
+        info = self.listed()["Ann.wav"]
+        self.assertEqual({key: info[key] for key in DETAILS}, DETAILS)
+        self.assertEqual(info["sample_path"], "Ann.wav")
+        self.assertIsNone(self.listed()["Plain.wav"])
+        self.rename("Plain.wav", "Still plain")
+        self.assertEqual(list(self.saved()), ["Ann.wav"])
+        self.assertRaises(Problem, self.voices().set_info, "Gone.wav", DETAILS)
+        self.assertRaises(Problem, self.voices().set_info, "Ann.wav", {"gender": "Male"})
+
+    def test_rename_moves_details_and_delete_removes_them(self):
+        self.with_details()
+        self.rename("Ann.wav", "Beth")
+        self.assertEqual(list(self.saved()), ["Beth.wav"])
+        self.assertEqual((self.saved()["Beth.wav"]["name"], self.saved()["Beth.wav"]["sample_path"]), ("Beth", "Beth.wav"))
+        self.rename("Beth.wav", "BETH")  # only the capitals change
+        self.assertEqual(list(self.saved()), ["BETH.wav"])
+        self.assertEqual(self.listed()["BETH.wav"]["credit"], "Nobody")
+        self.client.delete("/api/voices/BETH.wav")
+        self.assertEqual(self.saved(), {})
+
+    def test_capitals_do_not_matter_and_missing_files_are_left_alone(self):
+        self.add_voice(tone(12), "Ann")
+        (self.settings.voices / "voices.json").write_text(json.dumps(
+            {"version": 1, "voices": {"ANN.WAV": DETAILS, "gone.wav": DETAILS}}), encoding="utf-8-sig")
+        self.assertEqual(self.listed()["Ann.wav"]["category"], "Comedy")
+        self.rename("Ann.wav", "Beth")
+        self.assertEqual(sorted(self.saved()), ["Beth.wav", "gone.wav"])
+
+    def test_new_or_renamed_voice_does_not_inherit_old_details(self):
+        (self.settings.voices / "voices.json").write_text(json.dumps(
+            {"version": 1, "voices": {"new.wav": DETAILS, "other.wav": DETAILS}}))
+        self.add_voice(tone(12), "New")
+        self.assertIsNone(self.listed()["New.wav"])
+        self.rename("New.wav", "Other")
+        self.assertIsNone(self.listed()["Other.wav"])
+        self.assertEqual(self.saved(), {})
+
+    def test_damaged_details_are_kept_aside(self):
+        self.add_voice(tone(12), "Ann")
+        file = self.settings.voices / "voices.json"
+        for text in ("{half", "[]", '{"version": 1, "voices": []}', '"words"'):
+            file.write_text(text)
+            self.assertEqual(self.listed(), {"Ann.wav": None}, text)
+            self.voices().set_info("Ann.wav", DETAILS)
+            aside = list(self.settings.voices.glob("voices.damaged-*.json"))
+            self.assertEqual([path.read_text() for path in aside], [text])
+            self.assertEqual(self.listed()["Ann.wav"]["category"], "Comedy")
+            aside[0].unlink()
+
+    def test_odd_entries_do_not_break_the_list(self):
+        self.add_voice(tone(12), "Ann")
+        self.add_voice(tone(12), "Bob")
+        (self.settings.voices / "voices.json").write_text(
+            '{"voices": {"Ann.wav": {"category": "Comedy", "gender": "Male", "tags": "x", "accent": 5, '
+            '"description": "\\ud800", "scores": {"a": NaN, "b": "high", "c": 7}}, "Bob.wav": [1]}}')
+        listed = self.listed()
+        self.assertIsNone(listed["Bob.wav"])
+        self.assertEqual((listed["Ann.wav"]["tags"], listed["Ann.wav"]["accent"], listed["Ann.wav"]["scores"]),
+                         ([], "", {"c": 7}))
+
+    def test_locked_details_are_not_overwritten(self):
+        self.with_details()
+        before = (self.settings.voices / "voices.json").read_bytes()
+        real = Path.read_text
+
+        def locked(path, *args, **more):
+            if path.name == "voices.json":
+                raise PermissionError("in use")
+            return real(path, *args, **more)
+        with mock.patch.object(Path, "read_text", locked):
+            self.rename("Ann.wav", "Beth", code=500)
+            self.assertRaises(PermissionError, self.voices().set_info, "Ann.wav", DETAILS)
+        self.assertEqual((self.settings.voices / "voices.json").read_bytes(), before)
+        self.assertTrue((self.settings.voices / "Ann.wav").is_file())
+
+    def test_failed_save_during_rename_changes_nothing(self):
+        self.with_details()
+        before = (self.settings.voices / "voices.json").read_bytes()
+        with mock.patch("voiceapp.voices.write_json", side_effect=OSError("disk full")):
+            self.rename("Ann.wav", "Beth", code=500)
+        self.assertEqual(sorted(p.name for p in self.settings.voices.iterdir()), ["Ann.wav", "voices.json"])
+        self.assertEqual((self.settings.voices / "voices.json").read_bytes(), before)
+
+    def test_generation_with_a_described_voice(self):
+        voice = self.with_details()
+        self.wait(self.make("Quick opening sentence for this.", voice=voice))
+
+
+class FilterTests(unittest.TestCase):
+    def test_filter_functions(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed")
+        source = (APP / "web" / "app.js").read_text(encoding="utf-8")
+        pure = source.split("voice details and filters: pure functions ---------- */")[1]
+        pure = pure.split("/* ---------- end of pure functions")[0]
+        script = pure + """
+const assert = require("assert");
+const voice = (id, category, gender) => ({ id, info: category ? { category, gender } : null });
+const list = [voice("mine"), voice("a", "News", "female"), voice("b", "Comedy", "Male")];
+const all = { category: "", gender: "" };
+assert.deepStrictEqual(categoriesOf(list), ["My own voices", "Comedy", "News"]);
+assert.deepStrictEqual(categoriesOf(list.slice(1)), ["Comedy", "News"]);
+assert.deepStrictEqual(usableFilter(undefined, list), all);
+assert.deepStrictEqual(usableFilter("junk", list), all);
+assert.deepStrictEqual(usableFilter({ category: "Gone", gender: "Male" }, list), { category: "", gender: "Male" });
+assert.deepStrictEqual(usableFilter({ category: "News", gender: "Male" }, [voice("mine")]), all);
+const ids = (filter) => list.filter((one) => matches(one, { ...all, ...filter })).map((one) => one.id);
+assert.deepStrictEqual(ids({}), ["mine", "a", "b"]);
+assert.deepStrictEqual(ids({ gender: "Female" }), ["a"]);
+assert.deepStrictEqual(ids({ category: "My own voices" }), ["mine"]);
+assert.deepStrictEqual(ids({ category: "Comedy", gender: "Female" }), []);
+const shown = pickerList(list, { category: "News", gender: "" }, "b");
+assert.strictEqual(shown.pinned.id, "b");
+assert.deepStrictEqual(shown.groups.map((group) => group.label), ["News"]);
+assert.strictEqual(pickerList(list, all, "b").pinned, null);
+assert.strictEqual(pickerList(list, all, "built-in").pinned, null);
+assert.strictEqual(pickerList([voice("mine")], all, "mine").groups, null);
+"""
+        result = subprocess.run([node, "-"], input=script, capture_output=True, text=True, encoding="utf-8", timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 if __name__ == "__main__":

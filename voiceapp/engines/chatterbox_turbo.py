@@ -20,6 +20,7 @@ class Turbo(Chatterbox):
                     "tokenizer_config.json", "vocab.json", "merges.txt", "added_tokens.json",
                     "special_tokens_map.json", "conds.pt"]
     min_sample_seconds = 5
+    changer = "voiceapp.engines.chatterbox_change:Change"
     seconds_per_letter = 0.4
     load_seconds = 45
 
