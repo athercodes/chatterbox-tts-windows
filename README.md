@@ -8,7 +8,8 @@ it. It runs on an ordinary CPU, and after setup nothing you type or record leave
 ![Drawing the intonation of a sentence on a graph in My Voice App, a Chatterbox TTS app for Windows](docs/shape.png)
 
 **Listen:** [plain](https://github.com/athercodes/chatterbox-tts-windows/releases/download/v2.0.0/spoken.mp3) · [the same sentence after drawing on the graph](https://github.com/athercodes/chatterbox-tts-windows/releases/download/v2.0.0/shaped.mp3) ·
-[acted out from a recording](https://github.com/athercodes/chatterbox-tts-windows/releases/download/v2.0.0/acted.mp3)
+[acted out from a recording](https://github.com/athercodes/chatterbox-tts-windows/releases/download/v2.0.0/acted.mp3) ·
+[all 26 voices](https://github.com/athercodes/chatterbox-tts-windows/releases/download/v2.1.0/all-26-voices.mp3)
 
 ## What it does
 
@@ -19,6 +20,8 @@ it. It runs on an ordinary CPU, and after setup nothing you type or record leave
 - **Act it out (speech to speech).** Record a line. The app writes down your words, turns your delivery into a graph,
   and the chosen voice says it fresh, following your melody, rhythm and pauses as closely as you like.
 - **Voice cloning** from a 10 to 15 second WAV or MP3.
+- **26 free voices for content creation and social media:** hooks, stories, news, comedy, podcasts and explainers.
+  Public domain (CC0), and each one was listened to by me. [See the list](docs/VOICES.md).
 - **Two models:** Chatterbox Turbo (faster, understands tags like `[laugh]` and `[sigh]`) and Chatterbox Original
   (slower, with a dial for expression).
 
@@ -41,6 +44,13 @@ py -3.12 -m venv .venv
 
 The last line puts **My Voice App** on your desktop. The second download is the speech recogniser that finds your
 words, offline.
+
+Optional: the 26 voices (20 MB). You then choose them by category and gender in the app.
+
+```powershell
+Invoke-WebRequest https://github.com/athercodes/chatterbox-tts-windows/releases/download/v2.1.0/my-voice-app-voices.zip -OutFile voices.zip
+Expand-Archive voices.zip voices
+```
 
 Optional, about 3 GB more: the Original model, which sounds closest to the chosen voice in Act it out.
 
@@ -86,4 +96,4 @@ out by me. It works for my use case. Bug reports and pull requests are welcome.
 ## Licence
 
 [MIT](LICENSE) for this app. Chatterbox and its models are separate downloads by Resemble AI, also under MIT, as is
-the faster-whisper speech recogniser. This project is not affiliated with Resemble AI.
+the faster-whisper speech recogniser. The 26 voices are [CC0](docs/VOICES.md), from LibriVox recordings. This project is not affiliated with Resemble AI.

@@ -4,6 +4,7 @@ settings.json
 /data/
 /models/
 /voices/
+/voices.zip
 /outputs/
 *.log
 __pycache__/
